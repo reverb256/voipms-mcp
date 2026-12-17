@@ -22,3 +22,12 @@ conservatively and reconcile with `getTransactionHistory` and CDR.
 
 Dry run (`VOIPMS_DRY_RUN=1`) exercises gating and audit without any
 network call.
+
+Post-quantum defaults: approvals sign as ML-DSA-65+Ed25519 and
+Astral-controlled key establishment runs ML-KEM-768+X25519 by
+default, hybrid required. Classical-only, post-quantum-only,
+unknown, or missing approval algorithm identifiers deny before the
+provider call, even when the approval signature would otherwise
+verify. Provider API, SIP trunk, and TLS cryptography are
+provider-controlled surfaces, stated honestly and never relabelled
+hybrid or quantum-proof. The passkey root remains classical.

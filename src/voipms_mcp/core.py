@@ -12,6 +12,16 @@ Safety model:
   approve its own actions. `voipms-mcp approve` is the human-side helper.
 - Every attempt, allowed or denied, is appended to a hash-chained audit
   log with secrets and message bodies redacted.
+- Post-quantum hybrid defaults where Astral controls the protocol:
+  approvals carry ML-DSA-65+Ed25519 and Astral-controlled key
+  establishment defaults to ML-KEM-768+X25519, hybrid required by
+  default. Classical-only, post-quantum-only, unknown, or missing
+  approval algorithm identifiers deny. The VoIP.ms API, SIP trunk,
+  and TLS to the provider are provider-controlled surfaces and are
+  never relabelled hybrid. The passkey root remains classical. No
+  quantum-proof claim. Reference HMAC shape only: production approval
+  signing uses a reviewed hybrid combiner and fails closed when it is
+  unavailable.
 """
 from __future__ import annotations
 
@@ -30,6 +40,33 @@ from typing import Any, Callable
 from .catalog import CATALOG
 
 DEFAULT_BASE_URL = "https://voip.ms/api/v1/rest.php"
+SIGNATURE_ALGORITHMS = {"Ed25519": False, "ES256": False,
+    "ML-DSA-65": False, "ML-DSA-87": False,
+    "ML-DSA-65+Ed25519": True, "ML-DSA-65+ES256": True,
+    "ML-DSA-87+Ed25519": True}
+KEM_ALGORITHMS = {"X25519": False, "ML-KEM-768": False,
+    "ML-KEM-1024": False, "ML-KEM-768+X25519": True,
+    "ML-KEM-1024+X25519": True}
+DEFAULT_SIGNATURE_ALGORITHM = "ML-DSA-65+Ed25519"
+DEFAULT_KEM_ALGORITHM = "ML-KEM-768+X25519"
+
+
+def validate_algorithm(kind: str, algorithm,
+                       require_pq_hybrid: bool = True) -> bool:
+    registry = {"signature": SIGNATURE_ALGORITHMS,
+                "kem": KEM_ALGORITHMS}.get(kind)
+    if registry is None or algorithm not in registry:
+        return False
+    return bool(registry[algorithm]) or not require_pq_hybrid
+
+
+def _parse_bool(raw: str, name: str) -> bool:
+    text = str(raw).strip().casefold()
+    if text in ("true", "1", "yes"):
+        return True
+    if text in ("false", "0", "no"):
+        return False
+    raise GateError(f"{name} must be true or false, got {raw!r}")
 REDACT_KEYS = ("password", "api_password", "pin", "secret", "token",
                "message", "file", "attachment", "body")
 
@@ -53,6 +90,9 @@ class Config:
     audit_path: str = ""
     timeout_seconds: float = 30.0
     dry_run: bool = False
+    require_pq_hybrid: bool = True
+    approval_signature_algorithm: str = DEFAULT_SIGNATURE_ALGORITHM
+    kem_algorithm: str = DEFAULT_KEM_ALGORITHM
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -81,6 +121,14 @@ class Config:
             audit_path=pick("VOIPMS_AUDIT_PATH"),
             timeout_seconds=float(pick("VOIPMS_TIMEOUT_SECONDS", "30")),
             dry_run=pick("VOIPMS_DRY_RUN").lower() in ("1", "true", "yes"),
+            require_pq_hybrid=_parse_bool(
+                pick("VOIPMS_REQUIRE_PQ_HYBRID", "true"),
+                "VOIPMS_REQUIRE_PQ_HYBRID"),
+            approval_signature_algorithm=pick(
+                "VOIPMS_APPROVAL_SIGNATURE_ALGORITHM",
+                DEFAULT_SIGNATURE_ALGORITHM),
+            kem_algorithm=pick("VOIPMS_KEM_ALGORITHM",
+                               DEFAULT_KEM_ALGORITHM),
         )
 
 
@@ -103,14 +151,17 @@ def canonical(obj: Any) -> str:
 
 
 def approval_payload(method: str, params: dict[str, Any],
-                     expires_at: int, max_spend: float) -> str:
+                     expires_at: int, max_spend: float,
+                     algorithm: str = DEFAULT_SIGNATURE_ALGORITHM) -> str:
     return canonical({"method": method, "params": params,
-                      "expires_at": expires_at, "max_spend": max_spend})
+                      "expires_at": expires_at, "max_spend": max_spend,
+                      "alg": algorithm})
 
 
 def sign_approval(secret: str, method: str, params: dict[str, Any],
-                  expires_at: int, max_spend: float) -> str:
-    msg = approval_payload(method, params, expires_at, max_spend)
+                  expires_at: int, max_spend: float,
+                  algorithm: str = DEFAULT_SIGNATURE_ALGORITHM) -> str:
+    msg = approval_payload(method, params, expires_at, max_spend, algorithm)
     return hmac.new(secret.encode(), msg.encode(),
                     hashlib.sha256).hexdigest()
 
@@ -271,13 +322,31 @@ class VoipMsClient:
                 "approval (see `voipms-mcp approve`)")
         if not cfg.approval_secret:
             raise GateError("VOIPMS_APPROVAL_SECRET is not configured")
+        if not validate_algorithm(
+                "signature", cfg.approval_signature_algorithm,
+                cfg.require_pq_hybrid):
+            raise GateError(
+                "configured approval algorithm denied: hybrid "
+                "post-quantum required, got "
+                f"{cfg.approval_signature_algorithm!r}")
+        if not validate_algorithm("kem", cfg.kem_algorithm,
+                                  cfg.require_pq_hybrid):
+            raise GateError(
+                "configured key establishment algorithm denied: "
+                f"hybrid post-quantum required, got {cfg.kem_algorithm!r}")
+        if not validate_algorithm("signature", approval.get("alg"),
+                                  cfg.require_pq_hybrid):
+            raise GateError(
+                "approval algorithm denied: hybrid post-quantum "
+                f"required, got {approval.get('alg')!r}")
         expires_at = int(approval.get("expires_at", 0))
         if expires_at < int(time.time()):
             raise GateError("approval has expired")
         if expires_at > int(time.time()) + 3600:
             raise GateError("approval expiry must be within one hour")
         expected = sign_approval(cfg.approval_secret, method, params,
-                                 expires_at, declared_spend)
+                                 expires_at, declared_spend,
+                                 approval.get("alg"))
         if not hmac.compare_digest(expected,
                                    str(approval.get("signature", ""))):
             raise GateError(

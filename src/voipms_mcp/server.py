@@ -12,7 +12,8 @@ import time
 from typing import Any
 
 from .catalog import CATALOG
-from .core import Config, GateError, VoipMsClient, sign_approval
+from .core import (DEFAULT_SIGNATURE_ALGORITHM, Config, GateError,
+                   VoipMsClient, sign_approval)
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -24,9 +25,15 @@ APPROVAL_SCHEMA = {
     "properties": {
         "expires_at": {"type": "integer"},
         "max_spend": {"type": "number", "minimum": 0},
+        "alg": {"type": "string",
+                "default": DEFAULT_SIGNATURE_ALGORITHM,
+                "description": ("Hybrid post-quantum approval algorithm. "
+                                "Classical-only, post-quantum-only, "
+                                "unknown, or missing values deny under "
+                                "the hybrid-required default.")},
         "signature": {"type": "string"},
     },
-    "required": ["expires_at", "signature"],
+    "required": ["expires_at", "alg", "signature"],
 }
 
 
@@ -190,9 +197,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({
             "expires_at": expires_at,
             "max_spend": args.max_spend,
-            "signature": sign_approval(config.approval_secret,
-                                       args.method, params,
-                                       expires_at, args.max_spend),
+            "alg": config.approval_signature_algorithm,
+            "signature": sign_approval(
+                config.approval_secret, args.method, params, expires_at,
+                args.max_spend, config.approval_signature_algorithm),
         }, indent=2))
         return 0
     Server(VoipMsClient(Config.from_env())).serve()
