@@ -9,3 +9,9 @@ or a `chmod 600` secret file; approvals are HMAC-signed, expiring, and
 bound to exact parameters; spend, send, write, and delete classes are
 disabled by default with zero caps; audit logs redact secrets and
 message bodies.
+
+Post-quantum hybrid defaults fail closed where Astral controls the
+protocol: ML-DSA-65+Ed25519 approvals, ML-KEM-768+X25519 key
+establishment, classical-only, post-quantum-only, unknown, or missing
+identifiers denied. Provider surfaces stay provider-controlled.
+Passkey root remains classical. No quantum-proof claim.

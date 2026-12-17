@@ -9,8 +9,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from voipms_mcp.catalog import CATALOG, risk  # noqa: E402
-from voipms_mcp.core import (Config, GateError, VoipMsClient,  # noqa: E402
-                             sign_approval)
+from voipms_mcp.core import (DEFAULT_KEM_ALGORITHM,  # noqa: E402
+                             DEFAULT_SIGNATURE_ALGORITHM, Config,
+                             GateError, VoipMsClient, sign_approval,
+                             validate_algorithm)
 from voipms_mcp.server import Server, tool_definitions  # noqa: E402
 
 
@@ -37,6 +39,7 @@ def approval(method, params, max_spend=0.0, secret="approval-test-secret",
              ttl=600):
     expires = int(time.time()) + ttl
     return {"expires_at": expires, "max_spend": max_spend,
+            "alg": DEFAULT_SIGNATURE_ALGORITHM,
             "signature": sign_approval(secret, method, params, expires,
                                        max_spend)}
 
@@ -146,6 +149,47 @@ class GateTests(unittest.TestCase):
         out = client.call("getDIDsInfo")
         self.assertEqual(out["status"], "dry_run")
         self.assertEqual(calls, [])
+
+    def test_pq_hybrid_defaults_fail_closed(self):
+        cfg = Config()
+        self.assertTrue(cfg.require_pq_hybrid)
+        self.assertEqual(DEFAULT_SIGNATURE_ALGORITHM, "ML-DSA-65+Ed25519")
+        self.assertEqual(DEFAULT_KEM_ALGORITHM, "ML-KEM-768+X25519")
+        self.assertEqual(cfg.approval_signature_algorithm,
+                         DEFAULT_SIGNATURE_ALGORITHM)
+        self.assertEqual(cfg.kem_algorithm, DEFAULT_KEM_ALGORITHM)
+        params = {"did": "5550100", "routing": "account:100001"}
+        for alg in ("Ed25519", "ES256", "ML-DSA-65", "made-up", None, ""):
+            self.assertFalse(validate_algorithm("signature", alg, True), alg)
+            calls = []
+            client = make_client(calls)
+            signed = approval("setDIDRouting", params)
+            expires = signed["expires_at"]
+            signed["signature"] = sign_approval(
+                "test-secret", "setDIDRouting", params, expires, 0.0, alg)
+            if alg:
+                signed["alg"] = alg
+            else:
+                signed.pop("alg", None)
+            with self.assertRaises(GateError, msg=str(alg)):
+                client.call("setDIDRouting", params, signed)
+            self.assertEqual(calls, [], alg)
+        for alg in ("X25519", "ML-KEM-768", "made-up", None, ""):
+            self.assertFalse(validate_algorithm("kem", alg, True), alg)
+        # Downgraded configuration denies instead of falling back.
+        for kw in ({"approval_signature_algorithm": "Ed25519"},
+                   {"kem_algorithm": "ML-KEM-768"},
+                   {"kem_algorithm": "made-up"}):
+            calls = []
+            client = make_client(calls, **kw)
+            with self.assertRaises(GateError, msg=str(kw)):
+                client.call("setDIDRouting", params,
+                            approval("setDIDRouting", params))
+            self.assertEqual(calls, [], kw)
+        env_cfg = Config.from_env({})
+        self.assertTrue(env_cfg.require_pq_hybrid)
+        self.assertEqual(env_cfg.approval_signature_algorithm,
+                         "ML-DSA-65+Ed25519")
 
     def test_unknown_method_denied(self):
         with self.assertRaises(GateError):

@@ -29,6 +29,16 @@ read-open and everything else gated:
   PINs, message bodies, and file payloads redacted.
 - Credentials are injected from your secret store, or a `chmod 600`
   JSON secret file. They are sent by POST form, never in a URL.
+- Post-quantum hybrid defaults where Astral controls the protocol:
+  approvals carry `ML-DSA-65+Ed25519` and Astral-controlled key
+  establishment defaults to `ML-KEM-768+X25519`, hybrid required by
+  default. Classical-only, post-quantum-only, unknown, or missing
+  approval algorithm identifiers deny. The VoIP.ms API, SIP trunk,
+  and provider TLS are provider-controlled and are never relabelled
+  hybrid. The passkey root remains classical. No quantum-proof claim.
+  No personal information in tokens, schema, logs, or backups. This
+  tool augments and empowers employees with extra hands, never
+  replacement.
 
 See [docs/safety-model.md](docs/safety-model.md) for the full model.
 
@@ -59,6 +69,9 @@ Configuration (environment, or the same names in a secret file):
 | `VOIPMS_AUDIT_PATH` | Hash-chained audit JSONL path |
 | `VOIPMS_DRY_RUN` | `1` exercises gating and audit with no network call |
 | `VOIPMS_BASE_URL` | Override only for tests or a mock |
+| `VOIPMS_REQUIRE_PQ_HYBRID` | Hybrid post-quantum approvals required (default `true`) |
+| `VOIPMS_APPROVAL_SIGNATURE_ALGORITHM` | Approval algorithm (default `ML-DSA-65+Ed25519`) |
+| `VOIPMS_KEM_ALGORITHM` | Astral-controlled key establishment (default `ML-KEM-768+X25519`) |
 
 ## Use with an MCP client
 
