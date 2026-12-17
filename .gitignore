@@ -1,0 +1,7 @@
+.env
+*.log
+__pycache__/
+*.egg-info/
+dist/
+build/
+audit*.jsonl
